@@ -13,7 +13,8 @@
 //   - 表情 : 通常は Neutral、時々 Sleepy にしてライブラリ内蔵の Zzz
 //            エフェクトを「うたた寝」演出として拝借する
 //   - ビール: ジョッキを口元へ持ち上げて傾け、一口ごとに中身を減らす。
-//            飲み干したら「生おかわり！」と言って満タンに戻す
+//            飲み干したら「生おかわり！」と言って満タンに戻す。
+//            声を出すのは最初の2杯だけで、その後は吹き出しだけになる
 //   - 首 : 自作 DrunkHead (DrunkHead.h) で、飲む動作に合わせて上を向いたり
 //          うなずいたりする
 //   - 声 : 吹き出しのセリフを VOICEVOX で読み上げた音声 (Voices.h、
@@ -116,6 +117,7 @@ const uint8_t kVoiceVolume = 180;     // スピーカーの音量 0-255
 unsigned long speechClearAt = 0;           // 0 なら表示していない
 const VoiceClip *playingVoice = nullptr;  // nullptr なら声を出していない
 unsigned long voiceStartAt = 0;
+bool voiceMuted = false;  // true なら吹き出しだけ出して声は出さない
 
 bool isVoicePlaying() { return playingVoice != nullptr; }
 
@@ -123,7 +125,7 @@ void say(const char *text, unsigned long now, unsigned long durMs) {
   avatar.setSpeechText(text);
 
   playingVoice = nullptr;
-  for (uint8_t i = 0; i < kNumVoiceClips; ++i) {
+  for (uint8_t i = 0; !voiceMuted && i < kNumVoiceClips; ++i) {
     if (strcmp(kVoiceClips[i].text, text) == 0) {
       playingVoice = &kVoiceClips[i];
       break;
@@ -161,11 +163,19 @@ void updateSpeech(unsigned long now) {
 
 // ---- ビールを飲む動作 ----
 // 待つ -> ジョッキを口元へ持ち上げて傾ける -> 一口飲む(中身が減る) ->
-// ジョッキを戻す -> 「ぷはー」 を繰り返し、飲み干したら
+// ジョッキを戻す -> 一言 を繰り返し、飲み干したら
 // 「生おかわり！」 -> 満タンに戻る -> 「かんぱーい！」
-const int kSipsPerMug = 6;  // 1杯を何口で飲み干すか
-const char *kSipPhrases[] = {"ぷはー", "うまい！", "きゅ〜っ"};
+// 1杯ごとに下のセリフを順番に言う。kVoicedMugs 杯ぶん言ったら、
+// それ以降は声を出さずに吹き出しだけで言う。
+const char *kSipPhrases[] = {"ぷはー", "ビール美味しい", "えだまめください",
+                             "今日も飲むぞー", "酒が足りない"};
 const uint8_t kNumSipPhrases = sizeof(kSipPhrases) / sizeof(kSipPhrases[0]);
+// 1杯を何口で飲み干すか。セリフを言い切った次の一口で飲み干す
+const int kSipsPerMug = kNumSipPhrases + 1;
+const int kVoicedMugs = 2;  // 何杯目まで声を出すか
+
+uint8_t nextSipPhrase = 0;  // 次に言う kSipPhrases の番号 (杯ごとに 0 に戻す)
+int mugsFinished = 0;       // 「かんぱーい！」まで終わった杯数
 
 enum class DrinkPhase { Idle, Lift, Sip, Lower, Emptied, Refill };
 DrinkPhase drinkPhase = DrinkPhase::Idle;
@@ -259,8 +269,11 @@ void updateDrink(unsigned long now) {
           head.play(kHeadLookAround, now);
           enterDrinkPhase(DrinkPhase::Emptied);
         } else {
-          say(kSipPhrases[random(0, kNumSipPhrases)], now, 1800);
-          head.play(kHeadPuha, now);
+          if (nextSipPhrase < kNumSipPhrases) {
+            say(kSipPhrases[nextSipPhrase], now, 1800);
+            head.play(kHeadPuha, now);
+          }
+          ++nextSipPhrase;
           idleWaitMs = random(1200, 2600);
           enterDrinkPhase(DrinkPhase::Idle);
         }
@@ -281,6 +294,9 @@ void updateDrink(unsigned long now) {
         beerLevel = 1.0f;
         say("かんぱーい！", now, 1800);
         head.play(kHeadKanpai, now);
+        ++mugsFinished;
+        nextSipPhrase = 0;
+        voiceMuted = mugsFinished >= kVoicedMugs;  // 次の杯から声を出さない
         idleWaitMs = random(2000, 3500);
         enterDrinkPhase(DrinkPhase::Idle);
       }
