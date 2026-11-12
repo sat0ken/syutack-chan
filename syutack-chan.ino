@@ -2,7 +2,7 @@
 // いつもビールを飲んで酔っ払っている顔を表示し続けるスタックチャン
 //
 // 対象ハード: M5StackChan (スイッチサイエンス K151 / CoreS3 ベース)
-// 必要ライブラリ: M5Stack_Avatar (v0.10.0系), StackChan-BSP,
+// 必要ライブラリ: M5Stack_Avatar (v0.10.0系), StackChan-BSP, FastLED,
 //                M5Unified, M5GFX (0.2.27 以上。K151 の LCD ドライバ変更に対応)
 //
 // 表現方針(詳細は実装プラン参照):
@@ -21,6 +21,8 @@
 //          tools/make_voice.py で生成) を鳴らし、音量に合わせて口パクする。
 //          起動時は「今日も元気だ！」「ビールがうまい！」とあいさつしてから
 //          飲み始める。音声: VOICEVOX:ずんだもん
+//   - 耳 : Nekomimi LED (NekomimiLed.h、Port B / GPIO 9) を、しゃべっている
+//          声の音量に合わせたレベルメーターとして光らせる
 //
 // 呼吸によるゆらぎ・視線のランダムな揺らぎ(サッケード)はライブラリが
 // 内部タスクで自動的に行っているので、ここでは自前実装しない。
@@ -34,11 +36,13 @@
 #include "DrunkEye.h"
 #include "DrunkHead.h"
 #include "DrunkMouth.h"
+#include "NekomimiLed.h"
 #include "Voices.h"
 
 using namespace m5avatar;
 
 Avatar avatar;
+NekomimiLed nekomimi;  // 耳の LED。声の音量に合わせて光らせる
 
 // ---- とろん目 & まばたきステートマシン ----
 const float kDroopyOpenRatio = 0.35f;  // 平常時の開眼率(半目)
@@ -147,10 +151,12 @@ void updateSpeech(unsigned long now) {
   if (playingVoice != nullptr) {
     unsigned long frame = (now - voiceStartAt) / kVoiceFrameMs;
     if (frame < playingVoice->frames) {
-      avatar.setMouthOpenRatio(0.15f +
-                               0.85f * playingVoice->env[frame] / 255.0f);
+      float volume = playingVoice->env[frame] / 255.0f;
+      avatar.setMouthOpenRatio(0.15f + 0.85f * volume);
+      nekomimi.showVolume(volume);
     } else {
       avatar.setMouthOpenRatio(kMouthRestRatio);
+      nekomimi.off();
       playingVoice = nullptr;
     }
   }
@@ -358,6 +364,12 @@ void setup() {
 
   // バッテリーアイコンは非表示にして画面をすっきりさせる
   avatar.setBatteryIcon(false);
+
+  // 耳の LED。動作確認をかねて一瞬だけ全部点けてから消す(サンプルと同じ)
+  nekomimi.begin();
+  nekomimi.showLevel(NekomimiLed::kLedsPerEar, NekomimiLed::kLedsPerEar);
+  delay(500);
+  nekomimi.off();
 
   avatar.setExpression(Expression::Neutral);
 
