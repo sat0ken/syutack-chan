@@ -26,20 +26,11 @@ import wave
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_H = os.path.join(HERE, "..", "Voices.h")
 
-# (吹き出しに出す文字列, 読み上げに使うよみ)
-# 吹き出しの文字列は syutack-chan.ino の say() に渡す文字列と完全に一致させる
-# (一致したセリフだけ声が出る)。セリフを足したらここにも足して再生成する。
-PHRASES = [
-    ("今日も元気だ！", "今日も元気だ！"),
-    ("ビールがうまい！", "ビールがうまい！"),
-    ("ぷはー", "ぷはー"),
-    ("ビール美味しい", "ビール美味しい"),
-    ("えだまめください", "えだまめください"),
-    ("今日も飲むぞー", "今日も飲むぞー"),
-    ("酒が足りない", "酒が足りない"),
-    ("生おかわり！", "なまおかわり！"),
-    ("かんぱーい！", "かんぱーい！"),
-]
+# (吹き出しに出す文字列, 読み上げに使うよみ) は tools/phrases.json にまとめてある
+# (nonkiTTS 版の make_voice_nonki.mjs と共通)。吹き出しの文字列は syutack-chan.ino の
+# say() に渡す文字列と完全に一致させる (一致したセリフだけ声が出る)。
+with open(os.path.join(HERE, "phrases.json"), encoding="utf-8") as _f:
+    PHRASES = [(p["text"], p["yomi"]) for p in json.load(_f)["phrases"]]
 
 SAMPLE_RATE = 16000  # 実機で鳴らすサンプリングレート
 FRAME_MS = 20        # 口パク用エンベロープの1コマの長さ (loop() の周期に合わせる)

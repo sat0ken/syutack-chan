@@ -17,10 +17,15 @@
 //            声を出すのは最初の2杯だけで、その後は吹き出しだけになる
 //   - 首 : 自作 DrunkHead (DrunkHead.h) で、飲む動作に合わせて上を向いたり
 //          うなずいたりする
-//   - 声 : 吹き出しのセリフを VOICEVOX で読み上げた音声 (Voices.h、
-//          tools/make_voice.py で生成) を鳴らし、音量に合わせて口パクする。
+//   - 声 : 吹き出しのセリフを nonkiTTS で読み上げた音声 (Voices.h、
+//          tools/make_voice_nonki.mjs で生成) を鳴らし、音量に合わせて口パクする。
 //          起動時は「今日も元気だ！」「ビールがうまい！」とあいさつしてから
-//          飲み始める。音声: VOICEVOX:ずんだもん
+//          飲み始める。音声: nonkiTTS (声の名前は Voices.h の先頭に書いてある)
+//   - 会話 : 頭のタッチセンサや画面に触ると返事をする(タッチで反応)。
+//            頭をなでる(スワイプ)と喜び、頭をつつくと酔っ払いの一言、
+//            顔(画面)をつつくとくすぐったがる。うたた寝中に触ると飛び起き、
+//            立て続けに触ると「しつこいぞー」と言う。タッチへの返事は、
+//            飲んでいるあいだの声の打ち止め(2杯まで)に関係なく声を出す
 //   - 耳 : Nekomimi LED (NekomimiLed.h、Port B / GPIO 9) を、しゃべっている
 //          声の音量に合わせたレベルメーターとして光らせる
 //
@@ -125,11 +130,14 @@ bool voiceMuted = false;  // true なら吹き出しだけ出して声は出さ�
 
 bool isVoicePlaying() { return playingVoice != nullptr; }
 
-void say(const char *text, unsigned long now, unsigned long durMs) {
+// allowVoice が false なら吹き出しだけ出す。
+// (Arduino の関数宣言の自動生成と相性が悪いので、デフォルト引数は使わない)
+void speak(const char *text, unsigned long now, unsigned long durMs,
+           bool allowVoice) {
   avatar.setSpeechText(text);
 
   playingVoice = nullptr;
-  for (uint8_t i = 0; !voiceMuted && i < kNumVoiceClips; ++i) {
+  for (uint8_t i = 0; allowVoice && i < kNumVoiceClips; ++i) {
     if (strcmp(kVoiceClips[i].text, text) == 0) {
       playingVoice = &kVoiceClips[i];
       break;
@@ -145,6 +153,16 @@ void say(const char *text, unsigned long now, unsigned long durMs) {
   }
 
   speechClearAt = now + durMs;
+}
+
+// 飲みながらのひとり言。kVoicedMugs 杯を過ぎたら吹き出しだけにする
+void say(const char *text, unsigned long now, unsigned long durMs) {
+  speak(text, now, durMs, !voiceMuted);
+}
+
+// 話しかけられたときの返事。いつでも声を出す
+void reply(const char *text, unsigned long now, unsigned long durMs) {
+  speak(text, now, durMs, true);
 }
 
 void updateSpeech(unsigned long now) {
@@ -313,6 +331,126 @@ void updateDrink(unsigned long now) {
   if (drunkMouth != nullptr) drunkMouth->setBeer(beerLevel, drinkLift);
 }
 
+// ---- タッチで会話 ----
+// 頭のタッチセンサ(前・中・後の3か所)と画面へのタッチを見て返事をする。
+// 飲んでいる途中(ジョッキを持ち上げている間)に触られたら覚えておき、
+// ジョッキを置いて手が空いたら返事をする。古いタッチは捨てる。
+// 返事のセリフはどれも Voices.h に声がある (tools/phrases.json に登録済み)。
+const char *kTapPhrases[] = {"なあにー？", "ひっく", "酔ってないよー",
+                             "一緒に飲もうよー", "もう一杯だけ！"};
+const char *kPatPhrases[] = {"えへへー", "きもちいいー", "もっとなでてー"};
+const char *kPokePhrases[] = {"くすぐったいー", "ほっぺつつくなー"};
+const uint8_t kNumTapPhrases = sizeof(kTapPhrases) / sizeof(kTapPhrases[0]);
+const uint8_t kNumPatPhrases = sizeof(kPatPhrases) / sizeof(kPatPhrases[0]);
+const uint8_t kNumPokePhrases = sizeof(kPokePhrases) / sizeof(kPokePhrases[0]);
+const char *kWokenPhrase = "寝てないよー！";
+const char *kAnnoyedPhrase = "しつこいぞー";
+
+const unsigned long kTouchKeepMs = 6000;     // これより古いタッチは捨てる
+const unsigned long kPestWindowMs = 8000;    // この時間内に…
+const uint8_t kPestCount = 4;                // …この回数触られたら怒る
+const unsigned long kClickAfterSwipeMs = 800;  // なでた直後のタップは無視
+
+// 頭をつつかれて「なあに？」と首をかしげる
+const HeadKey kHeadTilt[] = {{-150, 200, 400, 900},
+                             {0, kHeadRestPitch, 400, 0}};
+// なでられて気持ちよさそうに首を左右に揺らす
+const HeadKey kHeadNuzzle[] = {{90, 60, 300, 400},
+                               {-90, 60, 300, 400},
+                               {90, 60, 300, 400},
+                               {0, kHeadRestPitch, 400, 0}};
+// 顔をつつかれてのけぞる
+const HeadKey kHeadDodge[] = {{0, 350, 700, 500}, {0, kHeadRestPitch, 400, 0}};
+// うたた寝から飛び起きてきょろきょろする
+const HeadKey kHeadStartled[] = {{0, 300, 800, 300},
+                                 {-150, 200, 500, 450},
+                                 {150, 200, 500, 450},
+                                 {0, kHeadRestPitch, 400, 0}};
+// しつこくされてそっぽを向く
+const HeadKey kHeadTurnAway[] = {{-350, 50, 500, 1500},
+                                 {0, kHeadRestPitch, 300, 0}};
+
+enum class TouchKind { None, Tap, Pat, Poke };
+TouchKind pendingTouch = TouchKind::None;
+unsigned long pendingTouchAt = 0;
+unsigned long lastSwipeAt = 0;
+unsigned long pestTimes[kPestCount] = {};  // 最近触られた時刻 (古い順)
+
+// 同じセリフが続かないように、前回と違うものを選ぶ
+const char *pickPhrase(const char *const *phrases, uint8_t n, uint8_t *last) {
+  uint8_t i = random(n);
+  if (n > 1 && i == *last) i = (i + 1 + random(n - 1)) % n;
+  *last = i;
+  return phrases[i];
+}
+
+// センサを読んで、新しいタッチがあれば pendingTouch に覚える
+void pollTouch(unsigned long now) {
+  auto &ts = M5StackChan.TouchSensor;
+  TouchKind kind = TouchKind::None;
+  if (ts.wasSwiped()) {
+    kind = TouchKind::Pat;
+    lastSwipeAt = now;
+  } else if (ts.wasClicked() && now - lastSwipeAt > kClickAfterSwipeMs) {
+    // なでた指を離したときにもクリック扱いになるので、直後のものは無視する
+    kind = TouchKind::Tap;
+  } else if (M5.Touch.getDetail().wasPressed()) {
+    kind = TouchKind::Poke;
+  }
+  if (kind == TouchKind::None) return;
+
+  // なでるのはつつくより優先する(まだ返事していないタップを上書きする)
+  if (pendingTouch == TouchKind::None || kind == TouchKind::Pat) {
+    pendingTouch = kind;
+    pendingTouchAt = now;
+  }
+  for (uint8_t i = 0; i + 1 < kPestCount; ++i) pestTimes[i] = pestTimes[i + 1];
+  pestTimes[kPestCount - 1] = now;
+}
+
+void updateTouch(unsigned long now) {
+  pollTouch(now);
+  if (pendingTouch == TouchKind::None) return;
+  if (now - pendingTouchAt > kTouchKeepMs) {
+    pendingTouch = TouchKind::None;
+    return;
+  }
+  // ジョッキを置いていて、しゃべっていないときだけ返事をする
+  if (drinkPhase != DrinkPhase::Idle || isVoicePlaying()) return;
+
+  const TouchKind kind = pendingTouch;
+  pendingTouch = TouchKind::None;
+
+  static uint8_t lastTap = 255, lastPat = 255, lastPoke = 255;
+  const bool pestered = pestTimes[0] != 0 && now - pestTimes[0] < kPestWindowMs;
+
+  if (inSleepy) {
+    // うたた寝中に触られたら飛び起きる
+    avatar.setExpression(Expression::Neutral);
+    inSleepy = false;
+    nextSleepyAt = now + random(8000, 14000);
+    reply(kWokenPhrase, now, 1800);
+    head.play(kHeadStartled, now);
+  } else if (pestered) {
+    reply(kAnnoyedPhrase, now, 1800);
+    head.play(kHeadTurnAway, now);
+    memset(pestTimes, 0, sizeof(pestTimes));  // 怒ったらいったんリセット
+  } else if (kind == TouchKind::Pat) {
+    reply(pickPhrase(kPatPhrases, kNumPatPhrases, &lastPat), now, 1800);
+    head.play(kHeadNuzzle, now);
+  } else if (kind == TouchKind::Tap) {
+    reply(pickPhrase(kTapPhrases, kNumTapPhrases, &lastTap), now, 1800);
+    head.play(kHeadTilt, now);
+  } else {
+    reply(pickPhrase(kPokePhrases, kNumPokePhrases, &lastPoke), now, 1800);
+    head.play(kHeadDodge, now);
+  }
+
+  // 返事のあとすぐ飲み始めないよう、次の一口までの待ち時間を延ばす
+  drinkPhaseStart = now;
+  idleWaitMs = random(2500, 4000);
+}
+
 // しゃべり終わるまで待つ(setup() での起動のあいさつ用)。
 // 待っている間も、まばたき・口パク・首の動きは止めない。
 void sayAndWait(const char *text) {
@@ -394,6 +532,7 @@ void loop() {
 
   unsigned long now = millis();
   updateBlink(now);
+  updateTouch(now);  // 返事でうたた寝を解くので updateSleepy より先に呼ぶ
   updateSleepy(now);
   updateDrink(now);
   updateSpeech(now);
