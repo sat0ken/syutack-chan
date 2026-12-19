@@ -6,12 +6,15 @@
 //                M5Unified, M5GFX (0.2.27 以上。K151 の LCD ドライバ変更に対応)
 //
 // 表現方針(詳細は実装プラン参照):
-//   - 目 : 自作 DrunkEye (DrunkEye.h) でとろんとした半目を維持し、
-//          たまにゆっくりまばたきする
-//   - 口・頬 : 自作 DrunkMouth (DrunkMouth.h) でだらしない半開きの口 +
-//              赤い頬 + ビールジョッキ(🍺のカラー画像)を描画
+//   - 顔 : M5Stack-Avatar 標準の顔と同じ形 (小さな丸い点の目 + 横線の口) を、
+//          濃いグレーの背景に水色で描く。色は setup() の ColorPalette で変えられる
+//   - 目 : 自作 DrunkEye (DrunkEye.h)。たまにゆっくりまばたきする。
+//          kRestEyeOpenRatio を 1 未満にすると、上まぶたが下りた「とろん目」になる
+//   - 口・頬 : 自作 DrunkMouth (DrunkMouth.h) で横線の口 + 赤い頬 +
+//              ビールジョッキ(🍺のカラー画像)を描画
 //   - 表情 : 通常は Neutral、時々 Sleepy にしてライブラリ内蔵の Zzz
-//            エフェクトを「うたた寝」演出として拝借する
+//            エフェクトを「うたた寝」演出として拝借する。
+//            タッチへの返事では、セリフに合わせて Happy / Angry / Sad / Doubt に変わる
 //   - ビール: ジョッキを口元へ持ち上げて傾け、一口ごとに中身を減らす。
 //            飲み干したら「生おかわり！」と言って満タンに戻す。
 //            声を出すのは最初の2杯だけで、その後は吹き出しだけになる
@@ -49,8 +52,10 @@ using namespace m5avatar;
 Avatar avatar;
 NekomimiLed nekomimi;  // 耳の LED。声の音量に合わせて光らせる
 
-// ---- とろん目 & まばたきステートマシン ----
-const float kDroopyOpenRatio = 0.35f;  // 平常時の開眼率(半目)
+// ---- まばたきステートマシン ----
+// 平常時の開眼率。1.0 で丸い点の目。0.35 くらいにすると上まぶたが下りた
+// 「とろん目」になる (DrunkEye が開眼率に合わせてまぶたを描く)
+const float kRestEyeOpenRatio = 1.0f;
 
 enum class BlinkPhase { RestingDroopy, Closing, Closed, Opening };
 BlinkPhase blinkPhase = BlinkPhase::RestingDroopy;
@@ -60,7 +65,7 @@ unsigned long nextBlinkAt = 0;
 void updateBlink(unsigned long now) {
   switch (blinkPhase) {
     case BlinkPhase::RestingDroopy:
-      avatar.setEyeOpenRatio(kDroopyOpenRatio);
+      avatar.setEyeOpenRatio(kRestEyeOpenRatio);
       if (now >= nextBlinkAt) {
         blinkPhase = BlinkPhase::Closing;
         blinkPhaseStart = now;
@@ -70,7 +75,7 @@ void updateBlink(unsigned long now) {
     case BlinkPhase::Closing: {
       const unsigned long dur = 120;
       float t = min(1.0f, (now - blinkPhaseStart) / (float)dur);
-      avatar.setEyeOpenRatio(kDroopyOpenRatio * (1.0f - t));
+      avatar.setEyeOpenRatio(kRestEyeOpenRatio * (1.0f - t));
       if (t >= 1.0f) {
         blinkPhase = BlinkPhase::Closed;
         blinkPhaseStart = now;
@@ -88,13 +93,26 @@ void updateBlink(unsigned long now) {
     case BlinkPhase::Opening: {
       const unsigned long dur = 150;
       float t = min(1.0f, (now - blinkPhaseStart) / (float)dur);
-      avatar.setEyeOpenRatio(kDroopyOpenRatio * t);
+      avatar.setEyeOpenRatio(kRestEyeOpenRatio * t);
       if (t >= 1.0f) {
         blinkPhase = BlinkPhase::RestingDroopy;
         nextBlinkAt = now + random(2500, 5000);
       }
       break;
     }
+  }
+}
+
+// ---- タッチへの返事の表情 ----
+// 返事をしている間だけ表情を変え、しゃべり終わって少ししたら Neutral に戻す。
+// その間はうたた寝を始めない。
+bool replyExpressionActive = false;
+unsigned long replyExpressionUntil = 0;
+
+void updateReplyExpression(unsigned long now) {
+  if (replyExpressionActive && now >= replyExpressionUntil) {
+    avatar.setExpression(Expression::Neutral);
+    replyExpressionActive = false;
   }
 }
 
@@ -110,7 +128,7 @@ void updateSleepy(unsigned long now) {
       inSleepy = false;
       nextSleepyAt = now + random(6000, 12000);
     }
-  } else if (now >= nextSleepyAt) {
+  } else if (now >= nextSleepyAt && !replyExpressionActive) {
     avatar.setExpression(Expression::Sleepy);
     inSleepy = true;
     sleepyUntil = now + random(1200, 2200);
@@ -120,7 +138,7 @@ void updateSleepy(unsigned long now) {
 // ---- 吹き出し & 声 ----
 // say() に渡した文字列と同じセリフが Voices.h にあれば、吹き出しと一緒に
 // その声を鳴らし、声の音量に合わせて口をパクパクさせる。
-const float kMouthRestRatio = 0.35f;  // 普段のうっすら開けた口
+const float kMouthRestRatio = 0.0f;  // 普段は閉じた横線の口
 const uint8_t kVoiceVolume = 180;     // スピーカーの音量 0-255
 
 unsigned long speechClearAt = 0;           // 0 なら表示していない
@@ -336,15 +354,26 @@ void updateDrink(unsigned long now) {
 // 飲んでいる途中(ジョッキを持ち上げている間)に触られたら覚えておき、
 // ジョッキを置いて手が空いたら返事をする。古いタッチは捨てる。
 // 返事のセリフはどれも Voices.h に声がある (tools/phrases.json に登録済み)。
-const char *kTapPhrases[] = {"なあにー？", "ひっく", "酔ってないよー",
-                             "一緒に飲もうよー", "もう一杯だけ！"};
-const char *kPatPhrases[] = {"えへへー", "きもちいいー", "もっとなでてー"};
-const char *kPokePhrases[] = {"くすぐったいー", "ほっぺつつくなー"};
-const uint8_t kNumTapPhrases = sizeof(kTapPhrases) / sizeof(kTapPhrases[0]);
-const uint8_t kNumPatPhrases = sizeof(kPatPhrases) / sizeof(kPatPhrases[0]);
-const uint8_t kNumPokePhrases = sizeof(kPokePhrases) / sizeof(kPokePhrases[0]);
-const char *kWokenPhrase = "寝てないよー！";
-const char *kAnnoyedPhrase = "しつこいぞー";
+// セリフごとに、言っている間の表情を決めておく。
+struct Reply {
+  const char *text;
+  Expression expression;
+};
+const Reply kTapReplies[] = {{"なあにー？", Expression::Doubt},
+                             {"ひっく", Expression::Happy},
+                             {"酔ってないよー", Expression::Angry},
+                             {"一緒に飲もうよー", Expression::Happy},
+                             {"もう一杯だけ！", Expression::Sad}};
+const Reply kPatReplies[] = {{"えへへー", Expression::Happy},
+                             {"きもちいいー", Expression::Happy},
+                             {"もっとなでてー", Expression::Happy}};
+const Reply kPokeReplies[] = {{"くすぐったいー", Expression::Happy},
+                              {"ほっぺつつくなー", Expression::Angry}};
+const uint8_t kNumTapReplies = sizeof(kTapReplies) / sizeof(kTapReplies[0]);
+const uint8_t kNumPatReplies = sizeof(kPatReplies) / sizeof(kPatReplies[0]);
+const uint8_t kNumPokeReplies = sizeof(kPokeReplies) / sizeof(kPokeReplies[0]);
+const Reply kWokenReply = {"寝てないよー！", Expression::Doubt};  // 寝ぼけ顔
+const Reply kAnnoyedReply = {"しつこいぞー", Expression::Angry};
 
 const unsigned long kTouchKeepMs = 6000;     // これより古いタッチは捨てる
 const unsigned long kPestWindowMs = 8000;    // この時間内に…
@@ -376,12 +405,14 @@ unsigned long pendingTouchAt = 0;
 unsigned long lastSwipeAt = 0;
 unsigned long pestTimes[kPestCount] = {};  // 最近触られた時刻 (古い順)
 
-// 同じセリフが続かないように、前回と違うものを選ぶ
-const char *pickPhrase(const char *const *phrases, uint8_t n, uint8_t *last) {
+// n 個の中から、前回(*last)と違う番号を選ぶ (同じセリフが続かないように)。
+// Arduino が自動生成する関数宣言は Reply の定義より前に置かれるため、
+// Reply を引数に取らず番号だけを返す。
+uint8_t pickIndex(uint8_t n, uint8_t *last) {
   uint8_t i = random(n);
   if (n > 1 && i == *last) i = (i + 1 + random(n - 1)) % n;
   *last = i;
-  return phrases[i];
+  return i;
 }
 
 // センサを読んで、新しいタッチがあれば pendingTouch に覚える
@@ -424,27 +455,33 @@ void updateTouch(unsigned long now) {
   static uint8_t lastTap = 255, lastPat = 255, lastPoke = 255;
   const bool pestered = pestTimes[0] != 0 && now - pestTimes[0] < kPestWindowMs;
 
+  const Reply *r;
   if (inSleepy) {
     // うたた寝中に触られたら飛び起きる
-    avatar.setExpression(Expression::Neutral);
     inSleepy = false;
     nextSleepyAt = now + random(8000, 14000);
-    reply(kWokenPhrase, now, 1800);
+    r = &kWokenReply;
     head.play(kHeadStartled, now);
   } else if (pestered) {
-    reply(kAnnoyedPhrase, now, 1800);
+    r = &kAnnoyedReply;
     head.play(kHeadTurnAway, now);
     memset(pestTimes, 0, sizeof(pestTimes));  // 怒ったらいったんリセット
   } else if (kind == TouchKind::Pat) {
-    reply(pickPhrase(kPatPhrases, kNumPatPhrases, &lastPat), now, 1800);
+    r = &kPatReplies[pickIndex(kNumPatReplies, &lastPat)];
     head.play(kHeadNuzzle, now);
   } else if (kind == TouchKind::Tap) {
-    reply(pickPhrase(kTapPhrases, kNumTapPhrases, &lastTap), now, 1800);
+    r = &kTapReplies[pickIndex(kNumTapReplies, &lastTap)];
     head.play(kHeadTilt, now);
   } else {
-    reply(pickPhrase(kPokePhrases, kNumPokePhrases, &lastPoke), now, 1800);
+    r = &kPokeReplies[pickIndex(kNumPokeReplies, &lastPoke)];
     head.play(kHeadDodge, now);
   }
+
+  // セリフに合わせて表情を変え、吹き出しが消えて少ししたら戻す
+  reply(r->text, now, 1800);
+  avatar.setExpression(r->expression);
+  replyExpressionActive = true;
+  replyExpressionUntil = speechClearAt + 600;
 
   // 返事のあとすぐ飲み始めないよう、次の一口までの待ち時間を延ばす
   drinkPhaseStart = now;
@@ -477,27 +514,30 @@ void setup() {
   // 頬を本当に赤く見せるため、16bitカラーで初期化する。
   avatar.init(16);
 
-  // 頬を赤くするため、ColorPalette の secondary を赤系にする
-  // (primary/background は既定のまま = モノクロのシルエット感を維持)
+  // 顔の色。濃いグレーの背景に水色の目と口 (M5Stack-Avatar の標準の顔を
+  // この配色にしたもの)。頬は secondary の赤で描く
   ColorPalette cp = avatar.getColorPalette();
-  cp.set(COLOR_SECONDARY, M5.Lcd.color565(255, 90, 90));
+  cp.set(COLOR_PRIMARY, M5.Lcd.color565(160, 225, 255));    // 目・口
+  cp.set(COLOR_BACKGROUND, M5.Lcd.color565(64, 64, 64));    // 背景
+  cp.set(COLOR_SECONDARY, M5.Lcd.color565(255, 90, 90));    // 頬
   avatar.setColorPalette(cp);
 
   // 吹き出しは日本語を使うので、日本語フォントを指定しておく
   avatar.setSpeechFont(&fonts::lgfxJapanGothicP_16);
 
-  // 目・口を酔っ払い用のパーツに差し替える
+  // 目・口を酔っ払い用のパーツに差し替える。大きさは標準の顔と同じ
+  // (目の半径 8 / 口の幅 50-90・高さ 4-60)
   Face *face = avatar.getFace();
-  face->setLeftEye(new DrunkEye(true));
-  face->setRightEye(new DrunkEye(false));
-  drunkMouth = new DrunkMouth(70, 100, 16, 44);
+  face->setLeftEye(new DrunkEye(8, true));
+  face->setRightEye(new DrunkEye(8, false));
+  drunkMouth = new DrunkMouth(50, 90, 4, 60);
   face->setMouth(drunkMouth);
 
   // まばたきは自前のステートマシンで管理するので内蔵の自動まばたきは止める
   avatar.setIsAutoBlink(false);
-  avatar.setEyeOpenRatio(kDroopyOpenRatio);
+  avatar.setEyeOpenRatio(kRestEyeOpenRatio);
 
-  // 口は常にうっすら開けておく(呼吸ぶんはDrunkMouth側で追加で揺れる)
+  // 普段は口を閉じた横線にしておく
   avatar.setMouthOpenRatio(kMouthRestRatio);
 
   // バッテリーアイコンは非表示にして画面をすっきりさせる
@@ -533,6 +573,7 @@ void loop() {
   unsigned long now = millis();
   updateBlink(now);
   updateTouch(now);  // 返事でうたた寝を解くので updateSleepy より先に呼ぶ
+  updateReplyExpression(now);
   updateSleepy(now);
   updateDrink(now);
   updateSpeech(now);

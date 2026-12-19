@@ -3,8 +3,9 @@
 // 標準の Mouths.hpp にある OmegaMouth / UShapeMouth が、口の描画とは別に
 // 画面上の固定オフセット位置へ secondary color で「頬」の楕円を描いている
 // 実装(Mouths.cpp)を参考に、
-//   1. 呼吸(breath)でゆるく開閉する、だらしない半開きの口
-//   2. 標準より一回り大きい赤い頬(ColorPalette の secondary を赤系にして使う)
+//   1. M5Stack-Avatar 標準の顔 (Mouth.cpp) と同じ形の口。閉じると横に長い細い線、
+//      開くほど幅が縮んで縦に伸びる四角になり、呼吸(breath)で少し上下する
+//   2. 目の下の赤い頬(ColorPalette の secondary を赤系にして使う)
 //   3. ビールのジョッキ(🍺、BeerMug.h のカラー画像)
 //      - setBeer() で中身の量と「飲む動作の進み具合」を受け取り、
 //        液面の高さを変え、口元へ持ち上げて傾ける
@@ -117,20 +118,23 @@ class DrunkMouth : public BaseMouth {
   void draw(M5Canvas *canvas, BoundingRect rect, DrawContext *ctx) override {
     this->update(canvas, rect, ctx);  // primary/secondary/background 等を取得
 
-    // だらしなく緩んだ半開きの口。呼吸(breath_)ぶんだけ開閉が揺れる。
-    float breathed_ratio = open_ratio_ + breath_ * 0.15f;
-    if (breathed_ratio < 0.0f) breathed_ratio = 0.0f;
-    if (breathed_ratio > 1.0f) breathed_ratio = 1.0f;
-    uint16_t h = min_height_ + (max_height_ - min_height_) * breathed_ratio;
-    uint16_t w =
-        min_width_ + (max_width_ - min_width_) * (1.0f - breathed_ratio);
-    canvas->fillEllipse(center_x_, center_y_, w / 2, h / 2, primary_color_);
+    // 標準の Mouth と同じ四角い口。開くほど幅が縮んで縦に伸びる。
+    // 呼吸(breath_)のぶんだけ少し上下に揺れる。
+    float ratio = open_ratio_;
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+    float breath = breath_ < 1.0f ? breath_ : 1.0f;
+    int16_t h = min_height_ + (max_height_ - min_height_) * ratio;
+    int16_t w = min_width_ + (max_width_ - min_width_) * (1.0f - ratio);
+    canvas->fillRect(center_x_ - w / 2, center_y_ - h / 2 + breath * 2, w, h,
+                     primary_color_);
 
-    // 赤く火照った頬(標準の頬より一回り大きく、secondary色=赤で描く)
-    const int16_t cheek_dx = 130;
-    const int16_t cheek_dy = -23;
-    const int16_t cheek_rx = 30;
-    const int16_t cheek_ry = 16;
+    // 赤く火照った頬(secondary色=赤で描く)。点の目に合わせて小さめにし、
+    // 目の少し外側・下に置く
+    const int16_t cheek_dx = 95;
+    const int16_t cheek_dy = -20;
+    const int16_t cheek_rx = 18;
+    const int16_t cheek_ry = 9;
     canvas->fillEllipse(center_x_ - cheek_dx, center_y_ + cheek_dy, cheek_rx,
                         cheek_ry, secondary_color_);
     canvas->fillEllipse(center_x_ + cheek_dx, center_y_ + cheek_dy, cheek_rx,
