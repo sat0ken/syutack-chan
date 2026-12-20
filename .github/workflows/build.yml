@@ -1,0 +1,107 @@
+# 酒タックチャンのファームウェアを GitHub Actions でビルドする。
+#
+# - push / プルリクエスト / 手動実行 (Actions タブの "Run workflow") でビルドし、
+#   書き込み用の .bin を Artifacts (実行結果ページの下) に置く
+# - v1.0 のようなタグを push すると、同じ .bin を Releases にも置く
+#
+# 書き込み方 (syutack-chan.ino.merged.bin を 0x0 に書くだけ):
+#   - ブラウザ: https://espressif.github.io/esptool-js/ で接続し、
+#     Flash Address 0x0 に syutack-chan.ino.merged.bin を指定して Program
+#   - コマンド: esptool.py --chip esp32s3 write_flash 0x0 syutack-chan.ino.merged.bin
+#
+# 版を上げるときは下の env をまとめて変える (ローカルで動作を確かめた組み合わせ)。
+name: Build firmware
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # タグのときに Release を作るため
+
+env:
+  FQBN: esp32:esp32:m5stack_cores3        # M5CoreS3 (既定のパーティション: 16MB / APP 3MB)
+  ESP32_CORE: esp32:esp32@4.0.0
+  ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  LIBS: >-
+    M5Unified@0.3.1
+    M5GFX@0.3.1
+    FastLED@3.10.10
+    M5Stack_Avatar@0.10.0
+    M5StackChan@1.1.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # スケッチのフォルダ名は .ino と同じでなければならない
+          path: syutack-chan
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache Arduino core and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-${{ env.ESP32_CORE }}-${{ hashFiles('syutack-chan/.github/workflows/build.yml') }}
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls "$ESP32_INDEX"
+          arduino-cli core update-index
+          arduino-cli core install "$ESP32_CORE"
+          arduino-cli lib update-index
+          arduino-cli lib install $LIBS
+
+      - name: Build
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default \
+            --output-dir out syutack-chan 2>&1 | tee build.log
+          # 容量の行を実行結果のサマリーに出す
+          {
+            echo '### ビルド結果'
+            echo '```'
+            grep -E 'Sketch uses|Global variables' build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect firmware
+        run: |
+          mkdir firmware
+          cp out/syutack-chan.ino.merged.bin \
+             out/syutack-chan.ino.bin \
+             out/syutack-chan.ino.bootloader.bin \
+             out/syutack-chan.ino.partitions.bin firmware/
+          cat > firmware/README.txt <<'EOF'
+          酒タックチャン ファームウェア (M5StackChan / CoreS3)
+
+          syutack-chan.ino.merged.bin を 0x0 に書き込む。
+            ブラウザ: https://espressif.github.io/esptool-js/ (Flash Address 0x0)
+            コマンド: esptool.py --chip esp32s3 write_flash 0x0 syutack-chan.ino.merged.bin
+
+          ほかの .bin は個別に書くとき用 (bootloader 0x0 / partitions 0x8000 / app 0x10000)。
+          EOF
+          echo "commit: $GITHUB_SHA" >> firmware/README.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syutack-chan-firmware-${{ github.sha }}
+          path: firmware/
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            firmware/syutack-chan.ino.merged.bin
+            firmware/syutack-chan.ino.bin
+            firmware/syutack-chan.ino.bootloader.bin
+            firmware/syutack-chan.ino.partitions.bin
